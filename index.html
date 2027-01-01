@@ -163,6 +163,8 @@ import { mergeGeometries } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/exam
 
 
 
+import { GLTFLoader } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/loaders/GLTFLoader.js';
+
 const rnd = (a, b) => a + Math.random() * (b - a);
 
 function mat(color, opts = {}) {
@@ -302,6 +304,59 @@ function taxiSignTexture() {
 }
 
 /* ============================================================ التاكسي */
+/* تحميل موديل GLB */
+export async function loadCarModel(url) {
+  const loader = new GLTFLoader();
+  const gltf = await loader.loadAsync(url);
+  gltf.scene.updateMatrixWorld(true);
+  return gltf.scene;
+}
+
+/* تاكسي من موديل حقيقي (GLB) — بيرجع نفس واجهة التاكسي القديم */
+export async function createTaxiFromModel(scene, url, colorHex = 0xf2efe6) {
+  const src = await loadCarModel(url);
+  const g = new THREE.Group();
+  const model = src.clone(true);
+  model.traverse(o => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) {
+      if (!m) continue;
+      const n = (m.name || '').toLowerCase();
+      if (n.includes('window')) { m.transparent = true; m.opacity = 0.92; }
+      if (['blue', 'lightblue', 'white', 'red', 'orange', 'green'].some(c => n === c)) {
+        m.color = new THREE.Color(colorHex);
+      }
+    }
+  });
+  g.add(model);
+
+  // علامة التاكسي على السطح
+  const signTex = taxiSignTexture();
+  const signMats = [];
+  for (let i = 0; i < 6; i++) signMats.push(new THREE.MeshBasicMaterial({ map: signTex }));
+  const sign = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.18, 0.26), signMats);
+  sign.position.set(0, 1.33, -0.1);
+  g.add(sign);
+
+  const wheels = [];
+  model.traverse(o => { if (o.isMesh && /wheel/i.test(o.name)) wheels.push(o); });
+
+  const beam = new THREE.SpotLight(0xffe6b8, 0, 34, 0.55, 0.55, 1.1);
+  beam.position.set(0, 0.8, 2.0);
+  beam.target.position.set(0, 0.1, 16);
+  g.add(beam); g.add(beam.target);
+
+  scene.add(g);
+  return {
+    group: g, beam, wheels,
+    update(dt, speed) {
+      for (const w of wheels) w.rotation.x += speed * dt / 0.34;
+    }
+  };
+}
+
 function createTaxi(scene) {
   const g = new THREE.Group();
   const bodyC = 0xe9e6dd;
@@ -1415,7 +1470,13 @@ const L = LAYOUT;
 const player = createPlayer(scene);
 player.group.position.set(7.4, 0.0, -45);
 
-const taxi = createTaxi(scene);
+let taxi = createTaxi(scene);   // نسخة مبدئية (احتياطي)
+createTaxiFromModel(scene, './car-taxi.glb').then(t => {
+  scene.remove(taxi.group);
+  t.group.position.set(car.x, 0, car.z);
+  t.group.rotation.y = car.yaw;
+  taxi = t;
+}).catch(() => { /* لو الموديل مش موجود نكمل بالنسخة القديمة */ });
 const car = { x: 6.2, z: -33, yaw: 0, speed: 0, health: 100 };
 taxi.group.position.set(car.x, 0, car.z);
 
