@@ -110,12 +110,17 @@
   <div id="toast"></div>
 
   <div id="settings">
-    <div class="stitle">الإعدادات <span id="ver" class="ver">v1.3</span></div>
+    <div class="stitle">الإعدادات <span id="ver" class="ver">v1.5</span></div>
     <div class="srow">
       <span>اعكس الدركسيون</span>
       <label class="switch"><input type="checkbox" id="invertSteer"><span class="slider"></span></label>
     </div>
     <div class="snote">لو العربية بتلف عكس اللي بتقصده، شغّل ده.</div>
+    <div class="srow">
+      <span>الأداء</span>
+      <span id="fpsline" class="ver">—</span>
+    </div>
+    <div class="snote">عدد الإطارات (FPS) وعدد الرسومات والمثلثات على جهازك.</div>
     <button class="btn wide" id="btnCloseSettings">تمام</button>
   </div>
   <div class="hint" id="hint">اسحب على الشاشة تلف الكاميرا</div>
@@ -544,7 +549,9 @@ function createWalkers(scene, templates, count, L) {
     // توحيد المقاس: نخلي طول الشخصية ~1.75 متر والأرض تحت رجلها
     const box = new THREE.Box3().setFromObject(inner);
     const h = Math.max(0.001, box.max.y - box.min.y);
-    const s = 1.75 / h;
+    const isChild = i % 7 === 3;
+    const targetH = tpl.userData && tpl.userData.height ? tpl.userData.height : (isChild ? 1.2 : 1.75);
+    const s = targetH / h;
     inner.scale.setScalar(s);
     inner.position.y = -box.min.y * s;
     const obj = new THREE.Group();
@@ -557,15 +564,20 @@ function createWalkers(scene, templates, count, L) {
       o.material = mats.map(m => {
         const c = m.clone();
         const n = (c.name || '').toLowerCase();
-        if (n.includes('shirt') || n.includes('pants')) {
-          c.color = new THREE.Color(CLOTHES[Math.floor(Math.random() * CLOTHES.length)]);
+        if (n.includes('shirt') || n.includes('pants') || n.includes('top') || n.includes('dress')) {
+          const dark = (tpl.userData && tpl.userData.dark) || i % 4 === 1;
+          c.color = new THREE.Color(dark
+            ? [0x1b1b21, 0x232028, 0x2a2420, 0x171a1f][i % 4]
+            : CLOTHES[Math.floor(Math.random() * CLOTHES.length)]);
         }
         return c;
       });
       if (o.material.length === 1) o.material = o.material[0];
     });
     const mixer = new THREE.AnimationMixer(obj);
-    const clip = tpl.animations.find(c => /walk/i.test(c.name)) || tpl.animations[0];
+    const stationary = !!(tpl.userData && tpl.userData.stationary);
+    const clip = (stationary ? tpl.animations.find(c => /idle|stand/i.test(c.name)) : null)
+      || tpl.animations.find(c => /walk/i.test(c.name)) || tpl.animations[0];
     let action = null;
     if (clip) {
       action = mixer.clipAction(clip);
@@ -582,7 +594,8 @@ function createWalkers(scene, templates, count, L) {
                  : rnd(-L.aveEnd, L.aveEnd),
       onCross, side,
       dir: Math.random() > 0.5 ? 1 : -1,
-      speed: rnd(1.0, 1.6)
+      speed: stationary ? 0 : rnd(1.0, 1.6),
+      stationary
     };
     obj.position.set(p.x, 0.22, p.z);
     obj.rotation.y = p.onCross ? (p.dir > 0 ? Math.PI / 2 : -Math.PI / 2) : (p.dir > 0 ? 0 : Math.PI);
@@ -595,7 +608,9 @@ function createWalkers(scene, templates, count, L) {
     update(dt, camPos) {
       t += dt;
       for (const p of peds) {
-        if (p.onCross) {
+        if (p.stationary) {
+          /* واقف مكانه — عسكري مرور */
+        } else if (p.onCross) {
           p.x += p.dir * p.speed * dt;
           if (p.x > L.crossEnd - 5) p.dir = -1;
           if (p.x < -L.crossEnd + 5) p.dir = 1;
@@ -615,6 +630,59 @@ function createWalkers(scene, templates, count, L) {
       }
     }
   };
+}
+
+/* ======================================== بروب ثابت من موديل GLB (عربية بياعة) */
+export async function loadPropModel(url) {
+  const loader = new GLTFLoader();
+  const g = await loader.loadAsync(url);
+  return g.scene;
+}
+
+/* دمج كل ميشات الموديل في ميش واحد لكل مادة — يقلل الـdraw calls */
+function flattenByMaterial(root) {
+  const groups = new Map();
+  root.updateMatrixWorld(true);
+  root.traverse(o => {
+    if (!o.isMesh || !o.geometry) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    const m = mats[0];
+    if (!m) return;
+    const g = o.geometry.clone();
+    g.applyMatrix4(o.matrixWorld);
+    for (const k of Object.keys(g.attributes)) {
+      if (!['position', 'normal', 'uv', 'color'].includes(k)) g.deleteAttribute(k);
+    }
+    const key = m.uuid;
+    if (!groups.has(key)) groups.set(key, { mat: m, geos: [] });
+    groups.get(key).geos.push(g);
+  });
+  const out = new THREE.Group();
+  for (const { mat, geos } of groups.values()) {
+    let geo;
+    try { geo = geos.length === 1 ? geos[0] : mergeGeometries(geos, false); } catch (e) { geo = geos[0]; }
+    if (!geo) continue;
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.frustumCulled = false;
+    out.add(mesh);
+  }
+  return out;
+}
+
+function placeProps(scene, proto, spots) {
+  const out = [];
+  const box0 = new THREE.Box3().setFromObject(proto);
+  for (const s of spots) {
+    const o = flattenByMaterial(proto.clone(true));
+    const sc = s.scale || 1;
+    o.scale.setScalar(sc);
+    o.position.set(s.x, -box0.min.y * sc, s.z);
+    o.rotation.y = s.yaw || 0;
+    scene.add(o);
+    out.push(o);
+  }
+  return out;
 }
 
 /* =========================================================== crowd */
@@ -1626,7 +1694,7 @@ const passenger = createPerson(scene);
 const marker = createMarker(scene, 0xffc63a);
 
 /* ------------------------------------------------------------- settings */
-const VERSION = 'v1.4';
+const VERSION = 'v1.5';
 const settings = {
   invertSteer: (localStorage.getItem('cairo.invertSteer') || '0') === '1'
 };
@@ -1755,6 +1823,7 @@ btnBrake.addEventListener('pointerleave', () => { input.brake = false; });
 const settingsEl = document.getElementById('settings');
 const invertEl = document.getElementById('invertSteer');
 const verEl = document.getElementById('ver');
+const fpsEl = document.getElementById('fpsline');
 if (verEl) verEl.textContent = VERSION;
 if (invertEl) {
   invertEl.checked = settings.invertSteer;
@@ -1841,11 +1910,12 @@ let fleets = null;
 Promise.all([
   loadCarTemplate('./car-taxi.glb'),
   loadCarTemplate('https://static.poly.pizza/d35173c8-6078-4367-8f87-b1f2599f0bb7.glb').catch(() => null),
-  loadCarTemplate('https://static.poly.pizza/e5fbf2ee-5c9e-47d5-8ab6-80cacd463baa.glb').catch(() => null)
+  loadCarTemplate('https://static.poly.pizza/e5fbf2ee-5c9e-47d5-8ab6-80cacd463baa.glb').catch(() => null),
+  loadCarTemplate('https://static.poly.pizza/43472d7d-283d-48be-991e-698440dea10f.glb').catch(() => null) // ميكروباص
 ]).then(list => {
   const ts = list.filter(Boolean);
-  const CAP = [12, 10, 10].slice(0, ts.length);
-  const TINT = [undefined, 0xe6dfd0, 0x8f3a34];
+  const CAP = [10, 9, 9, 6].slice(0, ts.length);
+  const TINT = [undefined, 0xe6dfd0, 0x8f3a34, 0xdfe6ea];
   fleets = ts.map((t, i) => createFleet(scene, t, CAP[i], TINT[i]));
   const used = ts.map(() => 0);
   const nextFleet = () => {
@@ -1889,11 +1959,26 @@ let walkers = null;
 Promise.all([
   loadCharTemplate('https://static.poly.pizza/3746be88-6799-4817-929b-6bc067c47caa.glb'), // Man
   loadCharTemplate('https://static.poly.pizza/51d5abdd-bb87-4b8d-9967-21738ffb8437.glb').catch(() => null),          // Woman Casual
-  loadCharTemplate('https://static.poly.pizza/170235d2-cdeb-4cb2-a82f-4828585138fe.glb')  // Animated Human
+  loadCharTemplate('https://static.poly.pizza/170235d2-cdeb-4cb2-a82f-4828585138fe.glb'), // Animated Human
+  loadCharTemplate('https://static.poly.pizza/39435bcc-674e-49db-8ca1-9bf297316d2f.glb')  // عسكري مرور
 ]).then(list => {
   const ts = list.filter(Boolean);
-  walkers = createWalkers(scene, ts, 15, L);
+  const officer = ts[3];
+  if (officer) { officer.userData.stationary = true; officer.userData.height = 1.78; }
+  walkers = createWalkers(scene, ts, 18, L);
   crowd.hide(true);
+}).catch(() => {});
+
+/* عربيات بياعة على الرصيف */
+Promise.all([
+  loadPropModel('https://static.poly.pizza/116d5231-487f-438c-8fa7-e98d401737ab.glb').catch(() => null)
+]).then(list => {
+  const proto = list[0];
+  if (!proto) return;
+  placeProps(scene, proto, [
+    { x: L.aveHalf + 1.7, z: -46, yaw: -Math.PI / 2, scale: 0.95 },
+    { x: -(L.aveHalf + 1.7), z: 52, yaw: Math.PI / 2, scale: 0.95 }
+  ]);
 }).catch(() => {});
 
 function updateFleet(dt) {
@@ -2102,6 +2187,9 @@ function tick() {
   frames++; fpsT += dt;
   if (fpsT > 2) {
     fps = frames / fpsT; frames = 0; fpsT = 0;
+    if (fpsEl) fpsEl.textContent = Math.round(fps) + ' FPS · '
+      + renderer.info.render.calls + ' رسم · '
+      + Math.round(renderer.info.render.triangles / 1000) + 'k مثلث';
     if (fps < 26) {
       lowCount++;
       if (lowCount === 1 && dpr > 1) { dpr = 1; renderer.setPixelRatio(1); }
