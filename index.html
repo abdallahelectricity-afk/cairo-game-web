@@ -164,6 +164,7 @@ import { mergeGeometries } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/exam
 
 
 import { GLTFLoader } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/loaders/GLTFLoader.js';
+import { clone as skeletonClone } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/utils/SkeletonUtils.js';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 
@@ -525,6 +526,97 @@ function trafficCarGeometry() {
   return mergeGeometries(parts);
 }
 
+
+/* ======================================== ناس بموديلات حقيقية + أنيميشن مشي */
+export async function loadCharTemplate(url) {
+  const loader = new GLTFLoader();
+  const g = await loader.loadAsync(url);
+  return g;
+}
+
+function createWalkers(scene, templates, count, L) {
+  const CLOTHES = [0x2f3b52, 0x4a3f36, 0x6b6157, 0x2a2a2e, 0x7a6a52, 0x3c4a3a,
+    0x5a3a3a, 0x8a8078, 0x384a5a, 0xa08060, 0xd8d2c4, 0x8a3a3a];
+  const peds = [];
+  for (let i = 0; i < count; i++) {
+    const tpl = templates[i % templates.length];
+    const inner = skeletonClone(tpl.scene);
+    // توحيد المقاس: نخلي طول الشخصية ~1.75 متر والأرض تحت رجلها
+    const box = new THREE.Box3().setFromObject(inner);
+    const h = Math.max(0.001, box.max.y - box.min.y);
+    const s = 1.75 / h;
+    inner.scale.setScalar(s);
+    inner.position.y = -box.min.y * s;
+    const obj = new THREE.Group();
+    obj.add(inner);
+    inner.traverse(o => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.frustumCulled = false;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      o.material = mats.map(m => {
+        const c = m.clone();
+        const n = (c.name || '').toLowerCase();
+        if (n.includes('shirt') || n.includes('pants')) {
+          c.color = new THREE.Color(CLOTHES[Math.floor(Math.random() * CLOTHES.length)]);
+        }
+        return c;
+      });
+      if (o.material.length === 1) o.material = o.material[0];
+    });
+    const mixer = new THREE.AnimationMixer(obj);
+    const clip = tpl.animations.find(c => /walk/i.test(c.name)) || tpl.animations[0];
+    let action = null;
+    if (clip) {
+      action = mixer.clipAction(clip);
+      action.play();
+      action.time = Math.random() * clip.duration;
+      action.timeScale = 0.9 + Math.random() * 0.3;
+    }
+    const onCross = i % 5 === 0;
+    const side = i % 2 === 0 ? 1 : -1;
+    const p = {
+      obj, mixer,
+      x: onCross ? rnd(-L.crossEnd + 5, L.crossEnd - 5) : side * rnd(L.aveHalf + 0.9, L.aveHalf + 2.9),
+      z: onCross ? L.crossZ[i % L.crossZ.length] + (i % 4 < 2 ? 1 : -1) * rnd(L.crossHalf + 1.4, L.crossHalf + 2.8)
+                 : rnd(-L.aveEnd, L.aveEnd),
+      onCross, side,
+      dir: Math.random() > 0.5 ? 1 : -1,
+      speed: rnd(1.0, 1.6)
+    };
+    obj.position.set(p.x, 0.22, p.z);
+    obj.rotation.y = p.onCross ? (p.dir > 0 ? Math.PI / 2 : -Math.PI / 2) : (p.dir > 0 ? 0 : Math.PI);
+    scene.add(obj);
+    peds.push(p);
+  }
+  let t = 0;
+  return {
+    peds,
+    update(dt, camPos) {
+      t += dt;
+      for (const p of peds) {
+        if (p.onCross) {
+          p.x += p.dir * p.speed * dt;
+          if (p.x > L.crossEnd - 5) p.dir = -1;
+          if (p.x < -L.crossEnd + 5) p.dir = 1;
+        } else {
+          p.z += p.dir * p.speed * dt;
+          if (p.z > L.aveEnd - 3) p.dir = -1;
+          if (p.z < -L.aveEnd + 3) p.dir = 1;
+        }
+        const near = camPos ? Math.hypot(p.x - camPos.x, p.z - camPos.z) : 0;
+        const vis = near < 55;
+        p.obj.visible = vis;
+        if (vis) {
+          p.obj.position.set(p.x, 0.22, p.z);
+          p.obj.rotation.y = p.onCross ? (p.dir > 0 ? Math.PI / 2 : -Math.PI / 2) : (p.dir > 0 ? 0 : Math.PI);
+          p.mixer.update(dt);
+        }
+      }
+    }
+  };
+}
+
 /* =========================================================== crowd */
 const SKIN_TONES = [0xc99a72, 0xb9855e, 0xd8a882, 0xa9744f];
 const CLOTHES = [0x2f3b52, 0x4a3f36, 0x6b6157, 0x2a2a2e, 0x7a6a52, 0x3c4a3a, 0x5a3a3a, 0x8a8078, 0x384a5a, 0xa08060, 0xd8d2c4, 0x8a3a3a];
@@ -590,6 +682,7 @@ function createCrowd(scene, count, L) {
   const up = new THREE.Vector3(0, 1, 0);
 
   return {
+    hide(v) { bodyMesh.visible = v; headMesh.visible = v; },
     update(dt, playerPos, carPos) {
       for (let i = 0; i < peds.length; i++) {
         const p = peds[i];
@@ -1745,8 +1838,8 @@ function completeTrip() {
 const fleetCars = [];
 let fleets = null;
 
-loadCarTemplate('./car-taxi.glb').then((tA) => {
-  fleets = [createFleet(scene, tA, 18), createFleet(scene, tA, 14, 0xe6dfd0)];
+Promise.all([loadCarTemplate('./car-taxi.glb'), loadCarTemplate('https://static.poly.pizza/d35173c8-6078-4367-8f87-b1f2599f0bb7.glb').catch(() => loadCarTemplate('./car-taxi.glb'))]).then(([tA, tB]) => {
+  fleets = [createFleet(scene, tA, 18), createFleet(scene, tB, 14, 0xe6dfd0)];
   // عربيات مركونة (ثابتة)
   let slot = [0, 0];
   for (let z = -158, i = 0; z < 168 && i < 18; z += 24, i++) {
@@ -1779,6 +1872,13 @@ loadCarTemplate('./car-taxi.glb').then((tA) => {
   if (traffic.mesh) traffic.mesh.visible = false;
   if (world.parkedMesh) world.parkedMesh.visible = false;
 }).catch(() => { /* لو الموديلات مش موجودة نفضل على القديمة */ });
+
+/* ------------------------------------------------ ناس بموديلات حقيقية */
+let walkers = null;
+Promise.all([loadCharTemplate('https://static.poly.pizza/170235d2-cdeb-4cb2-a82f-4828585138fe.glb'), loadCharTemplate('https://static.poly.pizza/3746be88-6799-4817-929b-6bc067c47caa.glb')]).then(ts => {
+  walkers = createWalkers(scene, ts, 14, L);
+  crowd.hide(true);
+}).catch(() => {});
 
 function updateFleet(dt) {
   if (!fleets) return;
@@ -1956,7 +2056,8 @@ function tick() {
 
   /* ---------------- تحديث العالم */
   world.setTime(state.time, focus);
-  crowd.update(dt, player.group.position, state.inCar ? car : { x: car.x, z: car.z });
+  if (walkers) walkers.update(dt, camera.position);
+  else crowd.update(dt, player.group.position, state.inCar ? car : { x: car.x, z: car.z });
   if (fleets) updateFleet(dt); else traffic.update(dt, car);
   marker.update(dt);
   if (passenger.visible) passenger.rotation.y += dt * 0.4;
@@ -2099,7 +2200,7 @@ setTimeout(() => {
 requestAnimationFrame(tick);
 
 // للتشخيص من برّه
-window.__game = { state, car, mission, world, renderer, scene, camera, player };
+window.__game = { state, car, mission, world, renderer, scene, camera, player, get walkers() { return walkers; }, get fleets() { return fleets; } };
 
 </script>
 </body>
