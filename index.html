@@ -1656,7 +1656,8 @@ function tick() {
     car.speed = Math.max(maxR, Math.min(maxF, car.speed));
 
     const grip = Math.min(1, Math.abs(car.speed) / 5);
-    car.yaw += steer * 1.75 * grip * dt * (car.speed < 0 ? -1 : 1);
+    // steer موجب = ناحية اليمين على الشاشة، واليمين في العالم = -x، فبنطرح
+    car.yaw -= steer * 1.75 * grip * dt * (car.speed < 0 ? -1 : 1);
 
     const nx = car.x + Math.sin(car.yaw) * car.speed * dt;
     const nz = car.z + Math.cos(car.yaw) * car.speed * dt;
@@ -1826,7 +1827,7 @@ function drawMinimap() {
   // اللاعب
   mctx.save();
   mctx.translate(MM_R, MM_R);
-  mctx.rotate(-yaw + Math.PI);
+  mctx.rotate(yaw);
   mctx.fillStyle = '#ff5a4a';
   mctx.beginPath();
   mctx.moveTo(0, -8); mctx.lineTo(6, 6); mctx.lineTo(0, 3); mctx.lineTo(-6, 6);
