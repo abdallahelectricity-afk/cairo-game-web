@@ -336,7 +336,8 @@ export async function loadCarTemplate(url) {
   for (const p of parts) { p.geo.computeBoundingBox(); box.union(p.geo.boundingBox); }
   const size = new THREE.Vector3(); box.getSize(size);
   const len = Math.max(size.x, size.z);
-  if (!isFinite(len) || len <= 0.001) return parts;
+  /* موديل بايظ (إحداثيات لا نهائية أو مقاس غريب) — نرفضه بدل ما يبقى شكل شاذ في اللعبة */
+  if (!isFinite(len) || len <= 0.001 || len > 40) return [];
   const s = 4.6 / len;
   const cx = (box.min.x + box.max.x) / 2, cz = (box.min.z + box.max.z) / 2;
   const mtx = new THREE.Matrix4().makeScale(s, s, s)
@@ -1924,9 +1925,9 @@ Promise.all([
   loadCarTemplate('./car-taxi.glb'),
   loadCarTemplate('https://static.poly.pizza/d35173c8-6078-4367-8f87-b1f2599f0bb7.glb').catch(() => null),
   loadCarTemplate('https://static.poly.pizza/e5fbf2ee-5c9e-47d5-8ab6-80cacd463baa.glb').catch(() => null),
-  loadCarTemplate('https://static.poly.pizza/43472d7d-283d-48be-991e-698440dea10f.glb').catch(() => null) // ميكروباص
+  loadCarTemplate('https://static.poly.pizza/3f2dc62d-0f61-4bfc-bb36-5bf5c7d70305.glb').catch(() => null) // ميكروباص
 ]).then(list => {
-  const ts = list.filter(Boolean);
+  const ts = list.filter(t => t && t.length);
   const CAP = [10, 9, 9, 6].slice(0, ts.length);
   const TINT = [undefined, 0xe6dfd0, 0x8f3a34, 0xdfe6ea];
   fleets = ts.map((t, i) => createFleet(scene, t, CAP[i], TINT[i]));
