@@ -312,6 +312,49 @@ export async function loadCarModel(url) {
   return gltf.scene;
 }
 
+/* قالب: كل أجزاء الموديل مع مصفوفاتها — لبناء InstancedMesh */
+export async function loadCarTemplate(url) {
+  const root = await loadCarModel(url);
+  const parts = [];
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const geo = o.geometry.clone();
+    geo.applyMatrix4(o.matrixWorld);
+    const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+    parts.push({ geo, mat });
+  });
+  return parts;
+}
+
+/* أسطول من قالب واحد: draw call واحد لكل جزء مهما كان عدد العربيات */
+function createFleet(scene, template, count, tint) {
+  const BODY = ['blue', 'lightblue', 'white', 'red', 'orange', 'green', 'yellow'];
+  const meshes = template.map(p => {
+    let mat = p.mat;
+    if (tint && mat && BODY.includes((mat.name || '').toLowerCase())) {
+      mat = mat.clone();
+      mat.color = new THREE.Color(tint);
+    }
+    const im = new THREE.InstancedMesh(p.geo, mat, count);
+    im.castShadow = true;
+    im.frustumCulled = false;
+    im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    scene.add(im);
+    return im;
+  });
+  const m = new THREE.Matrix4();
+  return {
+    count, meshes,
+    set(i, x, z, yaw) {
+      m.makeRotationY(yaw);
+      m.setPosition(x, 0, z);
+      for (const im of meshes) im.setMatrixAt(i, m);
+    },
+    commit() { for (const im of meshes) im.instanceMatrix.needsUpdate = true; },
+    hide(v) { for (const im of meshes) im.visible = v; }
+  };
+}
+
 /* تاكسي من موديل حقيقي (GLB) — بيرجع نفس واجهة التاكسي القديم */
 export async function createTaxiFromModel(scene, url, colorHex = 0xf2efe6) {
   const src = await loadCarModel(url);
@@ -618,6 +661,7 @@ function createTraffic(scene, count, L) {
   const up = new THREE.Vector3(0, 1, 0);
 
   return {
+    mesh,
     update(dt, playerCar) {
       for (let i = 0; i < cars.length; i++) {
         const car = cars[i];
@@ -916,6 +960,7 @@ function skyColorAt(t) {
 function createWorld(scene) {
   const colliders = [];
   const roadRects = [];
+  let parkedMesh = null;
   const group = new THREE.Group();
   scene.add(group);
 
@@ -1180,6 +1225,7 @@ function createWorld(scene) {
     }
     mesh.instanceColor.needsUpdate = true;
     group.add(mesh);
+    parkedMesh = mesh;
   }
 
   /* --- ميكروباص --- */
@@ -1423,7 +1469,7 @@ function createWorld(scene) {
   function groundY(x, z) { return (isOnRoad(x, z) ? 0 : 0.22); }
 
   return {
-    group, colliders, roadRects, LAYOUT: L,
+    group, colliders, roadRects, LAYOUT: L, get parkedMesh() { return parkedMesh; },
     sun, hemi, setTime, sky, stars,
     isOnRoad, blocked, onWalk, groundY,
     skyColorAt
@@ -1694,6 +1740,72 @@ function completeTrip() {
   updateObjective(true);
 }
 
+
+/* ------------------------------------------------ أسطول عربيات بموديلات GLB */
+const fleetCars = [];
+let fleets = null;
+
+loadCarTemplate('./car-taxi.glb').then((tA) => {
+  fleets = [createFleet(scene, tA, 18), createFleet(scene, tA, 14, 0xe6dfd0)];
+  // عربيات مركونة (ثابتة)
+  let slot = [0, 0];
+  for (let z = -158, i = 0; z < 168 && i < 18; z += 24, i++) {
+    const side = i % 2 === 0 ? 1 : -1;
+    const f = i % 2 === 0 ? 0 : 1;
+    const x = side * (L.aveHalf - 1.15);
+    const idx = slot[f]++;
+    fleets[f].set(idx, x, z + ((i * 37) % 7) - 3, side > 0 ? 0 : Math.PI);
+  }
+  // عربيات ماشية
+  for (let i = 0; i < 14; i++) {
+    const onCross = i >= 10;
+    const dir = i % 2 === 0 ? 1 : -1;
+    const lane = i % 4 < 2 ? 0 : 1;
+    const f = i % 2;
+    const car = {
+      f, idx: slot[f]++,
+      onCross, dir, lane,
+      pos: -160 + (i * 47) % 320,
+      speed: 6 + (i % 4), maxSpeed: 7 + (i % 5),
+      fixed: onCross
+        ? L.crossZ[i % L.crossZ.length] + dir * (2.4 + lane * 3.2)
+        : dir * (2.4 + lane * 2.7)
+    };
+    if (onCross) car.pos = -80 + (i * 29) % 160;
+    fleetCars.push(car);
+  }
+  fleets.forEach(f => f.commit());
+  // نخفي العربيات القديمة (المكعبات)
+  if (traffic.mesh) traffic.mesh.visible = false;
+  if (world.parkedMesh) world.parkedMesh.visible = false;
+}).catch(() => { /* لو الموديلات مش موجودة نفضل على القديمة */ });
+
+function updateFleet(dt) {
+  if (!fleets) return;
+  for (const c of fleetCars) {
+    let target = c.maxSpeed;
+    for (const o of fleetCars) {
+      if (o === c || o.onCross !== c.onCross || o.dir !== c.dir || Math.abs(o.fixed - c.fixed) > 1.6) continue;
+      const gap = (o.pos - c.pos) * c.dir;
+      if (gap > 0 && gap < 15) target = Math.min(target, o.speed * 0.85);
+    }
+    if (!c.onCross) {
+      const gap = (car.z - c.pos) * c.dir;
+      if (gap > 0 && gap < 13 && Math.abs(car.x - c.fixed) < 3.2) target = Math.min(target, 1.2);
+    }
+    c.speed += (target - c.speed) * Math.min(1, dt * 1.8);
+    c.pos += c.dir * c.speed * dt;
+    const end = c.onCross ? L.crossEnd : L.aveEnd;
+    if (c.pos > end) c.pos = -end;
+    if (c.pos < -end) c.pos = end;
+    const x = c.onCross ? c.pos : c.fixed;
+    const z = c.onCross ? c.fixed : c.pos;
+    const yaw = c.onCross ? (c.dir > 0 ? Math.PI / 2 : -Math.PI / 2) : (c.dir > 0 ? 0 : Math.PI);
+    fleets[c.f].set(c.idx, x, z, yaw);
+  }
+  fleets.forEach(f => f.commit());
+}
+
 /* ------------------------------------------------------------------ loop */
 const clock = new THREE.Clock();
 let frames = 0, fpsT = 0, fps = 60, lowCount = 0;
@@ -1845,7 +1957,7 @@ function tick() {
   /* ---------------- تحديث العالم */
   world.setTime(state.time, focus);
   crowd.update(dt, player.group.position, state.inCar ? car : { x: car.x, z: car.z });
-  traffic.update(dt, state.inCar ? car : car);
+  if (fleets) updateFleet(dt); else traffic.update(dt, car);
   marker.update(dt);
   if (passenger.visible) passenger.rotation.y += dt * 0.4;
 
