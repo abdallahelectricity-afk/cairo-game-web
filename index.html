@@ -321,6 +321,7 @@ export async function loadCarModel(url) {
 /* قالب: كل أجزاء الموديل مع مصفوفاتها — لبناء InstancedMesh */
 export async function loadCarTemplate(url) {
   const root = await loadCarModel(url);
+  root.updateMatrixWorld(true);
   const parts = [];
   root.traverse(o => {
     if (!o.isMesh) return;
@@ -329,6 +330,18 @@ export async function loadCarTemplate(url) {
     const mat = Array.isArray(o.material) ? o.material[0] : o.material;
     parts.push({ geo, mat });
   });
+  if (!parts.length) return parts;
+  /* توحيد المقاس: أي موديل بنخليه بطول 4.6 متر وبيرتكز على الأرض */
+  const box = new THREE.Box3();
+  for (const p of parts) { p.geo.computeBoundingBox(); box.union(p.geo.boundingBox); }
+  const size = new THREE.Vector3(); box.getSize(size);
+  const len = Math.max(size.x, size.z);
+  if (!isFinite(len) || len <= 0.001) return parts;
+  const s = 4.6 / len;
+  const cx = (box.min.x + box.max.x) / 2, cz = (box.min.z + box.max.z) / 2;
+  const mtx = new THREE.Matrix4().makeScale(s, s, s)
+    .multiply(new THREE.Matrix4().makeTranslation(-cx, -box.min.y, -cz));
+  for (const p of parts) { p.geo.applyMatrix4(mtx); p.geo.computeBoundingBox(); }
   return parts;
 }
 
