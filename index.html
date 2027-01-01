@@ -1381,7 +1381,7 @@ const L = LAYOUT;
 
 /* --------------------------------------------------------------- actors */
 const player = createPlayer(scene);
-player.group.position.set(11.3, 0.22, -44);
+player.group.position.set(7.4, 0.0, -45);
 
 const taxi = createTaxi(scene);
 const car = { x: 6.2, z: -33, yaw: 0, speed: 0, health: 100 };
@@ -1708,7 +1708,7 @@ function tick() {
 
   /* ---------------- الكاميرا */
   const focus = state.inCar ? tmpV.set(car.x, 1.2, car.z) : tmpV.copy(player.group.position).setY(1.35);
-  const cd = state.inCar ? 10.2 : 6.6;
+  const cd = state.inCar ? 10.2 : 7.2;
   const ch = state.inCar ? 2.5 : 1.7;
   camTarget.set(
     focus.x - Math.sin(state.camYaw) * cd,
