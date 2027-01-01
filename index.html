@@ -1838,25 +1838,37 @@ function completeTrip() {
 const fleetCars = [];
 let fleets = null;
 
-Promise.all([loadCarTemplate('./car-taxi.glb'), loadCarTemplate('https://static.poly.pizza/d35173c8-6078-4367-8f87-b1f2599f0bb7.glb').catch(() => loadCarTemplate('./car-taxi.glb'))]).then(([tA, tB]) => {
-  fleets = [createFleet(scene, tA, 18), createFleet(scene, tB, 14, 0xe6dfd0)];
+Promise.all([
+  loadCarTemplate('./car-taxi.glb'),
+  loadCarTemplate('https://static.poly.pizza/d35173c8-6078-4367-8f87-b1f2599f0bb7.glb').catch(() => null),
+  loadCarTemplate('https://static.poly.pizza/e5fbf2ee-5c9e-47d5-8ab6-80cacd463baa.glb').catch(() => null)
+]).then(list => {
+  const ts = list.filter(Boolean);
+  const CAP = [12, 10, 10].slice(0, ts.length);
+  const TINT = [undefined, 0xe6dfd0, 0x8f3a34];
+  fleets = ts.map((t, i) => createFleet(scene, t, CAP[i], TINT[i]));
+  const used = ts.map(() => 0);
+  const nextFleet = () => {
+    for (let k = 0; k < fleets.length; k++) {
+      if (used[k] < CAP[k]) return k;
+    }
+    return 0;
+  };
   // عربيات مركونة (ثابتة)
-  let slot = [0, 0];
   for (let z = -158, i = 0; z < 168 && i < 18; z += 24, i++) {
     const side = i % 2 === 0 ? 1 : -1;
-    const f = i % 2 === 0 ? 0 : 1;
-    const x = side * (L.aveHalf - 1.15);
-    const idx = slot[f]++;
-    fleets[f].set(idx, x, z + ((i * 37) % 7) - 3, side > 0 ? 0 : Math.PI);
+    const f = nextFleet();
+    const idx = used[f]++;
+    fleets[f].set(idx, side * (L.aveHalf - 1.15), z + ((i * 37) % 7) - 3, side > 0 ? 0 : Math.PI);
   }
   // عربيات ماشية
   for (let i = 0; i < 14; i++) {
     const onCross = i >= 10;
     const dir = i % 2 === 0 ? 1 : -1;
     const lane = i % 4 < 2 ? 0 : 1;
-    const f = i % 2;
-    const car = {
-      f, idx: slot[f]++,
+    const f = nextFleet();
+    const car2 = {
+      f, idx: used[f]++,
       onCross, dir, lane,
       pos: -160 + (i * 47) % 320,
       speed: 6 + (i % 4), maxSpeed: 7 + (i % 5),
@@ -1864,19 +1876,23 @@ Promise.all([loadCarTemplate('./car-taxi.glb'), loadCarTemplate('https://static.
         ? L.crossZ[i % L.crossZ.length] + dir * (2.4 + lane * 3.2)
         : dir * (2.4 + lane * 2.7)
     };
-    if (onCross) car.pos = -80 + (i * 29) % 160;
-    fleetCars.push(car);
+    if (onCross) car2.pos = -80 + (i * 29) % 160;
+    fleetCars.push(car2);
   }
   fleets.forEach(f => f.commit());
-  // نخفي العربيات القديمة (المكعبات)
   if (traffic.mesh) traffic.mesh.visible = false;
   if (world.parkedMesh) world.parkedMesh.visible = false;
 }).catch(() => { /* لو الموديلات مش موجودة نفضل على القديمة */ });
 
 /* ------------------------------------------------ ناس بموديلات حقيقية */
 let walkers = null;
-Promise.all([loadCharTemplate('https://static.poly.pizza/170235d2-cdeb-4cb2-a82f-4828585138fe.glb'), loadCharTemplate('https://static.poly.pizza/3746be88-6799-4817-929b-6bc067c47caa.glb')]).then(ts => {
-  walkers = createWalkers(scene, ts, 14, L);
+Promise.all([
+  loadCharTemplate('https://static.poly.pizza/3746be88-6799-4817-929b-6bc067c47caa.glb'), // Man
+  loadCharTemplate('https://static.poly.pizza/51d5abdd-bb87-4b8d-9967-21738ffb8437.glb').catch(() => null),          // Woman Casual
+  loadCharTemplate('https://static.poly.pizza/170235d2-cdeb-4cb2-a82f-4828585138fe.glb')  // Animated Human
+]).then(list => {
+  const ts = list.filter(Boolean);
+  walkers = createWalkers(scene, ts, 15, L);
   crowd.hide(true);
 }).catch(() => {});
 
