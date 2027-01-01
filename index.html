@@ -110,12 +110,17 @@
   <div id="toast"></div>
 
   <div id="settings">
-    <div class="stitle">الإعدادات <span id="ver" class="ver">v1.5</span></div>
+    <div class="stitle">الإعدادات <span id="ver" class="ver">v1.6</span></div>
     <div class="srow">
       <span>اعكس الدركسيون</span>
       <label class="switch"><input type="checkbox" id="invertSteer"><span class="slider"></span></label>
     </div>
     <div class="snote">لو العربية بتلف عكس اللي بتقصده، شغّل ده.</div>
+    <div class="srow">
+      <span>الصوت</span>
+      <label class="switch"><input type="checkbox" id="muteSound"><span class="slider"></span></label>
+    </div>
+    <div class="snote">اقفل الصوت خالص لو مش عايزه.</div>
     <div class="srow">
       <span>الأداء</span>
       <span id="fpsline" class="ver">—</span>
@@ -132,6 +137,7 @@
       <div class="btns">
         <button class="btn" id="btnCar">اركب</button>
         <button class="btn small" id="btnBrake">فرامل</button>
+        <button class="btn small" id="btnHorn">كلاكس</button>
       </div>
     </div>
   </div>
@@ -1708,7 +1714,7 @@ const passenger = createPerson(scene);
 const marker = createMarker(scene, 0xffc63a);
 
 /* ------------------------------------------------------------- settings */
-const VERSION = 'v1.5';
+const VERSION = 'v1.6';
 const settings = {
   invertSteer: (localStorage.getItem('cairo.invertSteer') || '0') === '1'
 };
@@ -1847,8 +1853,115 @@ if (invertEl) {
     showToast(settings.invertSteer ? 'الدركسيون اتقلب ✓' : 'الدركسيون رجع عادي ✓', 1400);
   });
 }
+
+/* ------------------------------------------------------------------ صوت */
+/* كله مولّد بـWebAudio — مفيش أي ملف صوت بيتحمّل، فمفيش تكلفة نت */
+const audio = (() => {
+  let ctx = null, master = null, engGain = null, engFilt = null, o1 = null, o2 = null;
+  let muted = (localStorage.getItem('cairo.mute') || '0') === '1';
+  let footT = 0, noiseBuf = null, inCarNow = false;
+
+  function ensure() {
+    if (ctx) return ctx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    ctx = new AC();
+    master = ctx.createGain();
+    master.gain.value = muted ? 0 : 0.85;
+    master.connect(ctx.destination);
+    engFilt = ctx.createBiquadFilter();
+    engFilt.type = 'lowpass';
+    engFilt.frequency.value = 460;
+    engFilt.Q.value = 5;
+    engGain = ctx.createGain();
+    engGain.gain.value = 0;
+    engFilt.connect(engGain);
+    engGain.connect(master);
+    o1 = ctx.createOscillator(); o1.type = 'sawtooth'; o1.frequency.value = 52; o1.connect(engFilt); o1.start();
+    o2 = ctx.createOscillator(); o2.type = 'square'; o2.frequency.value = 26; o2.connect(engFilt); o2.start();
+    const n = Math.floor(ctx.sampleRate * 0.14);
+    noiseBuf = ctx.createBuffer(1, n, ctx.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    return ctx;
+  }
+
+  function unlock() {
+    ensure();
+    if (ctx && ctx.state === 'suspended') ctx.resume();
+  }
+
+  function setMuted(v) {
+    muted = !!v;
+    try { localStorage.setItem('cairo.mute', muted ? '1' : '0'); } catch (e) {}
+    if (master && ctx) master.gain.setTargetAtTime(muted ? 0 : 0.85, ctx.currentTime, 0.05);
+  }
+
+  function step() {
+    if (!ctx || muted) return;
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass'; bp.frequency.value = 780 + Math.random() * 380; bp.Q.value = 1.6;
+    const gn = ctx.createGain();
+    gn.gain.value = 0.16;
+    src.connect(bp); bp.connect(gn); gn.connect(master);
+    src.start();
+    src.stop(ctx.currentTime + 0.13);
+  }
+
+  function horn() {
+    if (!ensure() || muted) return;
+    const t = ctx.currentTime;
+    for (const f of [392, 494]) {
+      const o = ctx.createOscillator();
+      o.type = 'square'; o.frequency.value = f;
+      const gn = ctx.createGain();
+      gn.gain.setValueAtTime(0.0001, t);
+      gn.gain.exponentialRampToValueAtTime(0.16, t + 0.02);
+      gn.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
+      o.connect(gn); gn.connect(master);
+      o.start(t); o.stop(t + 0.45);
+    }
+  }
+
+  function update(dt, speed, walking, moving) {
+    if (!ctx || !engGain) return;
+    const sp = Math.abs(speed || 0);
+    const target = inCarNow ? Math.min(0.30, 0.045 + sp * 0.012) : 0;
+    engGain.gain.setTargetAtTime(muted ? 0 : target, ctx.currentTime, 0.12);
+    const f = 46 + sp * 4.6;
+    o1.frequency.setTargetAtTime(f, ctx.currentTime, 0.08);
+    o2.frequency.setTargetAtTime(f * 0.5, ctx.currentTime, 0.08);
+    engFilt.frequency.setTargetAtTime(380 + sp * 55, ctx.currentTime, 0.1);
+    if (!inCarNow && walking && moving) {
+      footT -= dt;
+      if (footT <= 0) { step(); footT = 0.44; }
+    } else footT = 0.2;
+  }
+
+  return {
+    unlock, setMuted, horn, update,
+    get muted() { return muted; },
+    set inCar(v) { inCarNow = !!v; }
+  };
+})();
+
 const gearBtn = document.getElementById('btnGear');
 if (gearBtn) gearBtn.addEventListener('click', () => settingsEl.classList.toggle('show'));
+const muteEl = document.getElementById('muteSound');
+if (muteEl) {
+  muteEl.checked = audio.muted;
+  muteEl.addEventListener('change', () => {
+    audio.setMuted(muteEl.checked);
+    showToast(muteEl.checked ? 'الصوت مقفول ✓' : 'الصوت شغال ✓', 1200);
+  });
+}
+const hornBtn = document.getElementById('btnHorn');
+if (hornBtn) hornBtn.addEventListener('click', () => audio.horn());
+window.addEventListener('pointerdown', () => audio.unlock(), { once: true });
+window.addEventListener('touchstart', () => audio.unlock(), { once: true });
+
 const closeBtn = document.getElementById('btnCloseSettings');
 if (closeBtn) closeBtn.addEventListener('click', () => settingsEl.classList.remove('show'));
 
@@ -2195,6 +2308,8 @@ function tick() {
   mmFrame++;
   if (mmFrame % 2 === 0) drawMinimap();
 
+  audio.inCar = state.inCar;
+  audio.update(dt, state.inCar ? car.speed : 0, !state.inCar, Math.hypot(input.x, input.y) > 0.05);
   renderer.render(scene, camera);
 
   // قياس الأداء
